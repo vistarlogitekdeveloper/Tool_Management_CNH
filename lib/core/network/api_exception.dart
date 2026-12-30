@@ -22,6 +22,11 @@ class ApiException implements Exception {
 
   bool get isUnauthorized => statusCode == 401;
   bool get isForbidden => statusCode == 403;
+
+  /// The API itself refused this session. Every error of the API has a [code];
+  /// the 403 page of a company proxy has none, and is not one.
+  bool get endsSession => (isUnauthorized || isForbidden) && code != null;
+
   bool get isNotFound => statusCode == 404;
   bool get isConflict => statusCode == 409;
 

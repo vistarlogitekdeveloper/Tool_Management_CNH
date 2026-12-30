@@ -50,6 +50,9 @@ class AuthRepository {
     }
   }
 
+  /// Forgets the session on this device, without asking the server.
+  Future<void> forgetSession() => _storage.clear();
+
   Future<void> changePassword({required String currentPassword, required String newPassword}) =>
       _api.post<Json>('/auth/change-password', data: {
         'currentPassword': currentPassword,

@@ -8,6 +8,8 @@ import '../storage/token_storage.dart';
 import '../telemetry/telemetry.dart';
 import 'api_exception.dart';
 
+enum _Renewal { done, refused, noAnswer }
+
 /// Thin wrapper over Dio that owns three concerns the screens should never see:
 /// bearer-token injection, silent refresh on 401, and unwrapping the API's
 /// `{ success, data, meta }` envelope.
@@ -40,12 +42,13 @@ class ApiClient {
   Dio get raw => _dio;
   String get baseUrl => _dio.options.baseUrl;
 
-  /// Fired when refresh fails — the app router listens and returns to login.
+  /// Fired when the server refuses a refresh — the app router listens and returns
+  /// to login.
   final _sessionExpired = StreamController<void>.broadcast();
   Stream<void> get onSessionExpired => _sessionExpired.stream;
 
   /// Guards against a burst of 401s each launching its own refresh.
-  Future<String?>? _refreshInFlight;
+  Future<_Renewal>? _refreshInFlight;
 
   InterceptorsWrapper _authInterceptor() => InterceptorsWrapper(
         onRequest: (options, handler) {
@@ -60,62 +63,78 @@ class ApiClient {
             return handler.next(response);
           }
           // Access token expired — refresh once, then replay the request.
-          final fresh = await _refreshToken();
-          if (fresh == null) {
+          final renewal = await _refreshToken();
+          if (renewal == _Renewal.noAnswer) {
+            // Not the 401: that would tell the user the session has expired.
+            return handler.reject(
+              DioException.connectionError(
+                requestOptions: response.requestOptions,
+                reason: 'the session could not be renewed',
+              ),
+              true,
+            );
+          }
+          if (renewal == _Renewal.refused) {
             _sessionExpired.add(null);
             return handler.next(response);
           }
           try {
             final options = response.requestOptions
-              ..headers['Authorization'] = 'Bearer $fresh'
+              ..headers['Authorization'] = 'Bearer ${_storage.accessToken}'
               ..extra['isRetry'] = true;
             final retried = await _dio.fetch<dynamic>(options);
             return handler.resolve(retried);
+          } on DioException catch (error) {
+            // Nor the 401 here: the session is fine, this request was not answered.
+            return handler.reject(error);
           } catch (_) {
             return handler.next(response);
           }
         },
       );
 
-  Future<String?> _refreshToken() {
+  Future<_Renewal> _refreshToken() {
     return _refreshInFlight ??= _doRefresh().whenComplete(() => _refreshInFlight = null);
   }
 
-  Future<String?> _doRefresh() async {
+  /// Only a refusal ends the session. No answer, or one that is not the API's
+  /// (weak Wi-Fi, a deploy, a proxy), says nothing about whether the token is
+  /// still valid: it stays and the next request tries again.
+  Future<_Renewal> _doRefresh() async {
     final refresh = _storage.refreshToken;
-    if (refresh == null || refresh.isEmpty) return null;
+    if (refresh == null || refresh.isEmpty) return _Renewal.refused;
+
+    // Signed out, or someone else signed in, while this was asked: the answer is
+    // about a session that is no longer the one on the device.
+    bool outdated() => _storage.refreshToken != refresh;
+
     try {
-      final response = await Dio(BaseOptions(baseUrl: _dio.options.baseUrl)).post<dynamic>(
-        '/auth/refresh',
-        data: {'refreshToken': refresh},
-        options: Options(validateStatus: (s) => s != null && s < 500),
-      );
+      final bare = Dio(BaseOptions(
+        baseUrl: _dio.options.baseUrl,
+        connectTimeout: AppConfig.connectTimeout,
+        receiveTimeout: AppConfig.receiveTimeout,
+      ))
+        ..httpClientAdapter = _dio.httpClientAdapter;
+      final response = await bare.post<dynamic>('/auth/refresh', data: {'refreshToken': refresh});
       final data = response.data;
-      if (data is Map && data['success'] == true && data['data'] is Map) {
-        final payload = Map<String, dynamic>.from(data['data'] as Map);
-        await _storage.saveTokens(
-          accessToken: payload['accessToken'] as String,
-          refreshToken: payload['refreshToken'] as String,
-        );
-        if (payload['user'] is Map) {
-          await _storage.saveUser(Map<String, dynamic>.from(payload['user'] as Map));
-        }
-        return payload['accessToken'] as String;
+      if (outdated() || data is! Map || data['data'] is! Map) return _Renewal.noAnswer;
+      final payload = Map<String, dynamic>.from(data['data'] as Map);
+      await _storage.saveTokens(
+        accessToken: payload['accessToken'] as String,
+        refreshToken: payload['refreshToken'] as String,
+      );
+      if (payload['user'] is Map) {
+        await _storage.saveUser(Map<String, dynamic>.from(payload['user'] as Map));
       }
-      // The server answered, and the answer was that this refresh token is no
-      // good. Only then is the session actually over.
-      await _storage.clear();
-      return null;
+      return _Renewal.done;
     } on DioException catch (error) {
       debugPrint('Token refresh failed: $error');
-      // A timeout, a DNS failure or a 5xx says nothing about whether the token is
-      // still valid. Clearing storage here signed people out of a working session
-      // every time the network hiccuped; leave it in place and let the next
-      // attempt succeed.
-      return null;
+      if (!ApiException.fromDio(error).endsSession || outdated()) return _Renewal.noAnswer;
+      await _storage.clear();
+      return _Renewal.refused;
     } catch (error) {
       debugPrint('Token refresh failed: $error');
-      return null;
+      return _Renewal.noAnswer;
     }
   }
 
