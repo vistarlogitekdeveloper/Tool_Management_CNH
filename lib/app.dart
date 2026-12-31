@@ -4,6 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'core/config/app_config.dart';
 import 'core/router/app_router.dart';
 import 'core/theme/app_theme.dart';
+import 'features/auth/presentation/session_check.dart';
 
 class CnhTmsApp extends ConsumerWidget {
   const CnhTmsApp({super.key});
@@ -26,7 +27,7 @@ class CnhTmsApp extends ConsumerWidget {
         );
         return MediaQuery(
           data: MediaQuery.of(context).copyWith(textScaler: scale),
-          child: child ?? const SizedBox.shrink(),
+          child: SessionCheck(child: child ?? const SizedBox.shrink()),
         );
       },
     );
