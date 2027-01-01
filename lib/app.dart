@@ -25,10 +25,15 @@ class CnhTmsApp extends ConsumerWidget {
           minScaleFactor: 0.85,
           maxScaleFactor: 1.25,
         );
-        return MediaQuery(
+        final page = MediaQuery(
           data: MediaQuery.of(context).copyWith(textScaler: scale),
           child: SessionCheck(child: child ?? const SizedBox.shrink()),
         );
+        // Nobody should take a test for the real thing, or the other way round.
+        // At the bottom: the top right corner has the alerts and the profile.
+        return AppConfig.isProduction()
+            ? page
+            : Banner(message: 'TEST', location: BannerLocation.bottomEnd, child: page);
       },
     );
   }
