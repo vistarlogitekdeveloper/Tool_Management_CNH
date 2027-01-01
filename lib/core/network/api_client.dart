@@ -8,7 +8,8 @@ import '../storage/token_storage.dart';
 import '../telemetry/telemetry.dart';
 import 'api_exception.dart';
 
-enum _Renewal { done, refused, noAnswer }
+/// takenOver: another open tab had renewed the session already.
+enum _Renewal { done, takenOver, refused, noAnswer }
 
 /// Thin wrapper over Dio that owns three concerns the screens should never see:
 /// bearer-token injection, silent refresh on 401, and unwrapping the API's
@@ -81,7 +82,8 @@ class ApiClient {
           try {
             final options = response.requestOptions
               ..headers['Authorization'] = 'Bearer ${_storage.accessToken}'
-              ..extra['isRetry'] = true;
+              // What another tab got can have run out as well: then it is renewed.
+              ..extra['isRetry'] = renewal == _Renewal.done;
             final retried = await _dio.fetch<dynamic>(options);
             return handler.resolve(retried);
           } on DioException catch (error) {
@@ -101,6 +103,8 @@ class ApiClient {
   /// (weak Wi-Fi, a deploy, a proxy), says nothing about whether the token is
   /// still valid: it stays and the next request tries again.
   Future<_Renewal> _doRefresh() async {
+    final elsewhere = await _otherTab();
+    if (elsewhere != null) return elsewhere;
     final refresh = _storage.refreshToken;
     if (refresh == null || refresh.isEmpty) return _Renewal.refused;
 
@@ -119,6 +123,9 @@ class ApiClient {
       final data = response.data;
       if (outdated() || data is! Map || data['data'] is! Map) return _Renewal.noAnswer;
       final payload = Map<String, dynamic>.from(data['data'] as Map);
+      // Signed out in another tab meanwhile: saving would bring the session back.
+      final elsewhere = await _otherTab();
+      if (elsewhere != null) return elsewhere;
       await _storage.saveTokens(
         accessToken: payload['accessToken'] as String,
         refreshToken: payload['refreshToken'] as String,
@@ -130,6 +137,9 @@ class ApiClient {
     } on DioException catch (error) {
       debugPrint('Token refresh failed: $error');
       if (!ApiException.fromDio(error).endsSession || outdated()) return _Renewal.noAnswer;
+      // Refused because another tab was first: its pair is good.
+      final elsewhere = await _otherTab();
+      if (elsewhere != null) return elsewhere;
       await _storage.clear();
       return _Renewal.refused;
     } catch (error) {
@@ -137,6 +147,13 @@ class ApiClient {
       return _Renewal.noAnswer;
     }
   }
+
+  /// What another open tab of the same browser did to the session, if anything.
+  Future<_Renewal?> _otherTab() async => switch (await _storage.reread()) {
+        StoredSession.same => null,
+        StoredSession.renewed => _Renewal.takenOver,
+        StoredSession.ended => _Renewal.refused,
+      };
 
   /* ── Verbs ─────────────────────────────────────────────────────────────── */
 

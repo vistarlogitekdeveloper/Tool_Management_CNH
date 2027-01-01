@@ -38,6 +38,11 @@ class _Server implements HttpClientAdapter {
   /// The answer to GET /auth/me for a good token, when it is not the user.
   int? meStatus;
 
+  /// The server also answers a refresh token that it replaced a moment ago.
+  bool grace = false;
+  final _replaced = <String>{};
+  final _issued = <String>{};
+
   /// Every call, as `path token`.
   final calls = <String>[];
   int count(String path) => calls.where((c) => c.startsWith('$path ')).length;
@@ -67,16 +72,24 @@ class _Server implements HttpClientAdapter {
       }
     }
     if (options.path == '/auth/refresh') {
-      if ((options.data as Map)['refreshToken'] != refresh) return _refuse(401, 'UNAUTHORIZED');
+      final sent = (options.data as Map)['refreshToken'] as String;
+      if (sent != refresh && !(grace && _replaced.contains(sent))) {
+        return _refuse(401, 'UNAUTHORIZED');
+      }
+      _replaced.add(sent);
       final next = int.parse(refresh.substring(1)) + 1;
       access = 'a$next';
       refresh = 'r$next';
+      _issued.add('Bearer $access');
       return _json(200, {
         'success': true,
         'data': {'accessToken': access, 'refreshToken': refresh, 'user': _user},
       });
     }
-    if (options.headers['Authorization'] != 'Bearer $access') return _refuse(401, 'UNAUTHORIZED');
+    final token = options.headers['Authorization'];
+    if (token != 'Bearer $access' && !(grace && _issued.contains(token))) {
+      return _refuse(401, 'UNAUTHORIZED');
+    }
     if (options.path == '/auth/me') {
       return meStatus == null
           ? _json(200, {'success': true, 'data': _user})
@@ -396,6 +409,106 @@ void main() {
       expect(await call, isNotNull);
       expect(expired, 0);
       expect(_saved(), ['new', 'new']);
+    });
+  });
+
+  group('two open tabs', () {
+    late _Server server;
+    late TokenStorage first, second;
+    late ApiClient firstTab, secondTab;
+    late List<String> expired;
+
+    /// An access token as the server makes them: only who it is for matters here.
+    String tokenOf(int person, String rest) =>
+        'x.${base64Url.encode(utf8.encode(jsonEncode({'sub': person}))).replaceAll('=', '')}.$rest';
+
+    setUp(() async {
+      server = _Server();
+      expired = [];
+      first = await _device(access: 'expired');
+      // The same store, and a memory of its own.
+      second = await TokenStorage.create();
+      ApiClient tab(String name, TokenStorage storage) {
+        final api = ApiClient(storage: storage);
+        api.raw.httpClientAdapter = server;
+        api.onSessionExpired.listen((_) => expired.add(name));
+        return api;
+      }
+
+      firstTab = tab('first', first);
+      secondTab = tab('second', second);
+    });
+
+    test('the second tab uses the pair the first one got', () async {
+      await firstTab.get<Object?>('/tools');
+      await secondTab.get<Object?>('/tools');
+      expect(server.count('/auth/refresh'), 1);
+      expect(second.refreshToken, 'r2');
+      expect(_saved(), ['a2', 'r2']);
+      expect(expired, isEmpty);
+    });
+
+    test('that pair has run out as well: it is renewed, with the newer token', () async {
+      await firstTab.get<Object?>('/tools');
+      server.access = 'a-later';
+      await secondTab.get<Object?>('/tools');
+      expect(server.count('/auth/refresh'), 2);
+      expect(_saved(), ['a3', 'r3']);
+      expect(expired, isEmpty);
+    });
+
+    test('both renew at the same moment: both stay signed in', () async {
+      server.grace = true;
+      await Future.wait<Object?>([firstTab.get('/tools'), secondTab.get('/tools')]);
+      await Future.wait<Object?>([firstTab.get('/alerts'), secondTab.get('/alerts')]);
+      expect(server.count('/auth/refresh'), 2);
+      expect(expired, isEmpty);
+    });
+
+    test('a server without the 60 seconds: the refused tab uses what the other one got', () async {
+      // The second tab asks with r1 while the first one has just replaced it.
+      server.refresh = 'r2';
+      server.access = 'a2';
+      final call = secondTab.get<Object?>('/tools');
+      while (server.count('/auth/refresh') == 0) {
+        await Future<void>.delayed(const Duration(milliseconds: 1));
+      }
+      await first.saveTokens(accessToken: 'a2', refreshToken: 'r2');
+      await call;
+      expect(second.refreshToken, 'r2');
+      expect(expired, isEmpty);
+    });
+
+    test('signed out in the other tab: this one asks nothing and says so', () async {
+      await first.clear();
+      await expectLater(secondTab.get<Object?>('/tools'), throwsA(isA<ApiException>()));
+      expect(server.count('/auth/refresh'), 0);
+      expect(expired, ['second']);
+      expect(second.hasSession, isFalse);
+      expect(_saved(), [null, null]);
+    });
+
+    test('signed out in the other tab while this one renews: it stays signed out', () async {
+      final call = expectLater(secondTab.get<Object?>('/tools'), throwsA(isA<ApiException>()));
+      while (server.count('/auth/refresh') == 0) {
+        await Future<void>.delayed(const Duration(milliseconds: 1));
+      }
+      await first.clear();
+      await call;
+      expect(expired, ['second']);
+      expect(_saved(), [null, null]);
+    });
+
+    test('someone else signed in there: this tab ends and leaves their session alone', () async {
+      final mine = tokenOf(7, 'old'), theirs = tokenOf(8, 'new');
+      await first.saveTokens(accessToken: mine, refreshToken: 'r1');
+      await second.saveTokens(accessToken: mine, refreshToken: 'r1');
+      await first.saveTokens(accessToken: theirs, refreshToken: 'theirs');
+      await expectLater(secondTab.get<Object?>('/tools'), throwsA(isA<ApiException>()));
+      expect(server.count('/auth/refresh'), 0);
+      expect(expired, ['second']);
+      expect(second.hasSession, isFalse);
+      expect(_saved(), [theirs, 'theirs']);
     });
   });
 }
