@@ -16,6 +16,9 @@ abstract final class AppConfig {
 
   static const apiBaseUrl = String.fromEnvironment('API_BASE_URL', defaultValue: _defaultBaseUrl);
 
+  /// Any other server, UAT included, is for testing; the app then says so.
+  static bool isProduction([String address = apiBaseUrl]) => Uri.parse(address).host == 'api.vistarlogitek.com';
+
   static const connectTimeout = Duration(seconds: 20);
   static const receiveTimeout = Duration(seconds: 45);
 

@@ -4,6 +4,19 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+/// What the store holds now, compared with what this tab knows.
+enum StoredSession {
+  /// The same session, or the store cannot be read.
+  same,
+
+  /// Another tab has renewed it. [TokenStorage] now has the newer pair.
+  renewed,
+
+  /// Another tab signed out, or someone else signed in there. [TokenStorage] has
+  /// let go of its pair; what the store holds is not touched.
+  ended,
+}
+
 /// Session persistence. Keeps the token pair and the last signed-in profile so
 /// a shop-floor tablet does not force a re-login every time the app is reopened.
 ///
@@ -118,6 +131,43 @@ class TokenStorage {
   String? get accessToken => _accessToken;
   String? get refreshToken => _refreshToken;
   bool get hasSession => (_accessToken?.isNotEmpty ?? false) && (_refreshToken?.isNotEmpty ?? false);
+
+  /// Reads the pair from the store again. Open tabs of a browser share one store,
+  /// but each has its own copy in memory, which another tab can have outdated.
+  Future<StoredSession> reread() async {
+    if (!_secureAvailable || !hasSession) return StoredSession.same;
+    final held = _refreshToken;
+    final String? access, refresh;
+    try {
+      // The refresh token first: it is written last, so a new one here means the
+      // access token beside it is the new one too.
+      refresh = await _secure.read(key: _kRefresh);
+      access = await _secure.read(key: _kAccess);
+    } catch (error) {
+      debugPrint('Secure storage could not be read again: $error');
+      return StoredSession.same;
+    }
+    // Or this tab itself signed out or in while it was read.
+    if (refresh == held || _refreshToken != held) return StoredSession.same;
+    if (refresh == null || access == null || _personOf(access) != _personOf(_accessToken)) {
+      _accessToken = null;
+      _refreshToken = null;
+      return StoredSession.ended;
+    }
+    _accessToken = access;
+    _refreshToken = refresh;
+    return StoredSession.renewed;
+  }
+
+  /// Who an access token is for. Only compared, never trusted.
+  static String? _personOf(String? accessToken) {
+    try {
+      final payload = base64Url.normalize(accessToken!.split('.')[1]);
+      return '${(jsonDecode(utf8.decode(base64Url.decode(payload))) as Map)['sub']}';
+    } catch (_) {
+      return null;
+    }
+  }
 
   Map<String, dynamic>? get cachedUser {
     final raw = _prefs.getString(_kUser);
