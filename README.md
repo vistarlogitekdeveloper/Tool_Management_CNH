@@ -114,6 +114,11 @@ installs one when it has to, then builds.
 > `main.dart.js` exists and the base-href placeholder has been substituted, so
 > that failure cannot recur silently.
 
+The script also chooses the server. Every branch talks to UAT today; once TMS
+moves to production, `LIVE_SERVER` in the script changes. The build variable
+`API_BASE_URL` overrides it. On your own computer it has to be set, or the build
+stops.
+
 Nothing needs configuring in the Cloudflare dashboard. If a build command is set
 there, it runs in addition to this one; leaving it empty is fine and preferred.
 
@@ -167,7 +172,7 @@ nothing is initialised and the app behaves exactly as before. To switch it on:
 3. GitHub Actions route (not publishing today): set the repository variable
    `ET_APP_ID` and the secret `ET_WRITE_KEY`; the workflow passes them only
    when both are set.
-4. APK: `flutter build apk --release --dart-define=ET_APP_ID=tms_app --dart-define=ET_WRITE_KEY=wk_...`
+4. APK: `flutter build apk --release --dart-define=API_BASE_URL=https://uat-api.vistarlogitek.com/api/v1/tool-management --dart-define=ET_APP_ID=tms_app --dart-define=ET_WRITE_KEY=wk_...`
 
 Events go to the host of `API_BASE_URL` (a UAT build reports to UAT);
 `ET_BASE_URL` overrides it.

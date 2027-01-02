@@ -1,5 +1,20 @@
 import 'package:flutter/foundation.dart';
 
+/// A release build has to be told its server. Without
+/// `--dart-define=API_BASE_URL=...` it does not compile; before, it quietly
+/// used UAT. Debug runs and tests keep the default below.
+class ReleaseNeedsAddress {
+  const ReleaseNeedsAddress()
+    : assert(
+        !const bool.fromEnvironment('dart.vm.product') ||
+            const String.fromEnvironment('API_BASE_URL') != '',
+        'No server address. Build with scripts/cloudflare-build.sh, or add '
+        '--dart-define=API_BASE_URL=https://<host>/api/v1/tool-management',
+      );
+}
+
+const releaseNeedsAddress = ReleaseNeedsAddress();
+
 /// Build-time configuration.
 ///
 /// Override per environment without touching code:
